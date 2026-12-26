@@ -365,19 +365,6 @@ public class SkyRenderer {
 		updateSkyUbo(currentFrame.configuration, state, currentFrame);
 	}
 
-	/**
-	 * Sets the haze to a fog colour. Darkens the haze before it clears, rather than replacing it with the bright
-	 * sunset horizon.
-	 */
-	private void tintFog(float[] fog, float[] color, SkyConfiguration sky, float nightBlend) {
-		for (int i = 0; i < fog.length; i++) {
-			float nightColor = sky.customGradient ?
-				endpointSample.horizon[i] :
-				sky.nightHorizonColor[i] * sky.nightHorizonStrength;
-			fog[i] = mix(color[i], nightColor, nightBlend);
-		}
-	}
-
 	private void evaluateLighting(LightingFrame out, Environment env) {
 		SkyConfiguration sky = env.getSky();
 		copyTo(endpointSample.referenceFogColorLinear, env.getFogColor());
@@ -395,12 +382,18 @@ public class SkyRenderer {
 		out.fogDensity = max(0, sky.skyFogDensity < 0 ? defaultDensity : sky.skyFogDensity);
 		out.pluginHaze = PluginAtmosphereRegistry.getHaze(env);
 		out.fogHorizonAltitude = clamp(sky.skyFogHorizonAltitude, -90, 90);
-		out.visibility = saturate(sky.skyVisibility);
+		out.visibility = saturate(sky.skyVisibility) * (1 - env.pluginSkyCover);
 		copyTo(out.fog, endpointSample.horizon);
+		// Darken the haze before it clears, rather than replacing it with the bright sunset horizon.
 		float nightBlend = smoothstep(5, -5, sunAltDeg);
+		float[] nightColor = sky.customGradient ?
+			copy(endpointSample.horizon) :
+			multiply(sky.nightHorizonColor, sky.nightHorizonStrength);
 		if (sky.skyFogColor != null)
-			tintFog(out.fog, sky.skyFogColor, sky, nightBlend);
-		tintFog(out.pluginFog, env.getPluginFogColor(), sky, nightBlend);
+			mix(out.fog, sky.skyFogColor, nightColor, nightBlend);
+		// Plugin fog may bring its own night color
+		mix(nightColor, nightColor, env.getPluginFogNightColor(), env.pluginFogNightAmount);
+		mix(out.pluginFog, env.getPluginFogColor(), nightColor, nightBlend);
 
 		multiply(out.moonDirectionalLight, sky.moonDirectionalColor, state.moonDirectionalStrength * moonLightIllumination);
 		float[] nightAmbientLight = multiply(sky.moonAmbientColor, sky.moonAmbientStrength * moonLightIllumination);

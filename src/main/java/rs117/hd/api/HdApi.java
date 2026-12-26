@@ -50,18 +50,22 @@ import rs117.hd.scene.PluginAtmosphereRegistry;
  *   without lighting or shadows, or false to clear the sender's own assignments. Replaces any object ID assigned to
  *   them, and the other way around. Synchronous, no result. See {@link PluginModelRegistry}.
  * - setFog: "depth" is a {@link Number}, the fog depth to raise the area's own to, in the same units as 117 HD's
- *   environments, or -1 to clear the sender's fog. The optional "color" is a {@link Color} to tint the fog with, and
- *   the optional "groundFog" a {@link Number} from 0 to 1, the ground fog opacity to raise the area's own to. Only
- *   applies in the Dynamic fog depth mode, and fades in and out like a change of area: over the optional "fade", a
- *   {@link Number} of seconds from 0 to 60 to fade evenly over, or else the usual length. When several plugins set
- *   fog, the deepest wins. Synchronous, no result. See {@link PluginAtmosphereRegistry}.
+ *   environments, or -1 to clear the sender's fog. These are optional:
+ *   "color" is a {@link Color} to tint the fog with.
+ *   "nightColor" is a {@link Color} which "color" turns into at night, with the day-night cycle on. Without it, that's the
+ *   color of the area's own night sky.
+ *   "groundFog" is a {@link Number} from 0 to 1, the ground fog opacity to raise the area's own to.
+ *   "skyCover" is a {@link Number} from 0 to 1, how much of the sky the fog covers with the day-night cycle on, such as
+ *   for clouds, hiding the stars, sun and moon behind it.
+ *   "fade" is a {@link Number} of seconds from 0 to 60 to fade evenly over, or else it fades like a change of area.
+ *   Apart from the sky cover, fog only shows in the Dynamic fog depth mode. When several plugins set fog, the deepest
+ *   wins, and the most ground fog and sky cover. Synchronous, no result. See {@link PluginAtmosphereRegistry}.
  * - setLight: the optional "directional" and "ambient" are {@link Number}s from 0 to 1 which dim the sun and moon's
  *   light and the ambient light, 1 (the default) leaving it unchanged; both at 1 clears the sender's dimming. Applies
  *   with or without the day-night cycle, after night adaptation, and fades like setFog, over the optional "fade".
  *   When several plugins dim the light, the darkest wins. Synchronous, no result.
- * - reset: clears everything the sender has set up: its subscriptions, the models it assigned object IDs or made unlit, its fog and
- *   its dimming.
- *   Synchronous, no result.
+ * - reset: clears everything the sender has set up: its subscriptions, the models it assigned object IDs or made
+ *   unlit, its fog and its dimming. Synchronous, no result.
  */
 @Slf4j
 @Singleton
@@ -314,12 +318,15 @@ public class HdApi {
 				break;
 			case setFog: {
 				Number groundFog = argument(data, "groundFog", Number.class, true);
+				Number skyCover = argument(data, "skyCover", Number.class, true);
 				Number fade = argument(data, "fade", Number.class, true);
 				pluginAtmosphere.setFog(
 					sender,
 					argument(data, "depth", Number.class, false).floatValue(),
 					argument(data, "color", Color.class, true),
+					argument(data, "nightColor", Color.class, true),
 					groundFog == null ? 0 : groundFog.floatValue(),
+					skyCover == null ? 0 : skyCover.floatValue(),
 					fade == null ? -1 : fade.floatValue()
 				);
 				break;

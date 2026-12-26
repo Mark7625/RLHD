@@ -576,6 +576,86 @@ public class HdApiTest {
 	}
 
 	@Test
+	public void setFogCanBringItsOwnNightColor() {
+		Color day = new Color(0x8A9099);
+		Color night = new Color(0x222426);
+		post(from("a"), "command:setFog", Map.of("depth", 30, "color", day, "nightColor", night));
+		assertTrue(inbox.messages.isEmpty());
+		Environment from = area(0, 0);
+		Environment to = from.copy();
+		fogRegistry.applyTo(from, to, true);
+		assertArrayEquals(ColorUtils.rgb(day), to.getPluginFogColor(), 0);
+		assertArrayEquals(ColorUtils.rgb(night), to.getPluginFogNightColor(), 0);
+		assertEquals(1, to.pluginFogNightAmount, 0);
+		// Fading in from none starts from the new color, like by day
+		assertArrayEquals(ColorUtils.rgb(night), from.getPluginFogNightColor(), 0);
+		assertEquals(1, from.pluginFogNightAmount, 0);
+
+		// Fading out keeps it
+		post(from("a"), "command:setFog", Map.of("depth", -1));
+		Environment cleared = area(0, 0);
+		fogRegistry.applyTo(to.copy(), cleared, true);
+		assertEquals(0, cleared.pluginFogAmount, 0);
+		assertArrayEquals(ColorUtils.rgb(night), cleared.getPluginFogNightColor(), 0);
+		assertEquals(1, cleared.pluginFogNightAmount, 0);
+	}
+
+	@Test
+	public void fogWithoutANightColorTakesTheAreas() {
+		post(from("a"), "command:setFog", Map.of("depth", 30, "color", Color.RED));
+		assertEquals(0, withFog(area(0, 0)).pluginFogNightAmount, 0);
+
+		// Both colors come from the same fog
+		post(from("b"), "command:setFog", Map.of("depth", 20, "color", Color.BLUE, "nightColor", Color.GREEN));
+		assertEquals(0, withFog(area(0, 0)).pluginFogNightAmount, 0);
+		post(from("b"), "command:setFog", Map.of("depth", 40, "color", Color.BLUE, "nightColor", Color.GREEN));
+		assertEquals(1, withFog(area(0, 0)).pluginFogNightAmount, 0);
+		assertArrayEquals(ColorUtils.rgb(Color.GREEN), withFog(area(0, 0)).getPluginFogNightColor(), 0);
+	}
+
+	@Test
+	public void setFogOnlyCoversTheSkyWhenAsked() {
+		post(from("a"), "command:setFog", Map.of("depth", 30, "color", Color.RED));
+		assertEquals(0, withFog(area(10, 0)).pluginSkyCover, 0);
+		post(from("a"), "command:setFog", Map.of("depth", 30, "color", Color.RED, "skyCover", 0.6));
+		assertTrue(inbox.messages.isEmpty());
+		assertEquals(.6f, withFog(area(10, 0)).pluginSkyCover, 0);
+
+		// The most cover wins, also from shallower fog
+		post(from("b"), "command:setFog", Map.of("depth", 5, "skyCover", 0.9f));
+		assertEquals(.9f, withFog(area(10, 0)).pluginSkyCover, 0);
+		post(from("b"), "command:reset");
+		assertEquals(.6f, withFog(area(10, 0)).pluginSkyCover, 0);
+
+		// The sky is there with fog turned off too
+		Environment to = area(10, 0);
+		fogRegistry.applyTo(area(10, 0), to, false);
+		assertEquals(.6f, to.pluginSkyCover, 0);
+		assertEquals(10, to.fogDepth, 0);
+
+		post(from("a"), "command:setFog", Map.of("depth", -1));
+		assertEquals(0, withFog(area(10, 0)).pluginSkyCover, 0);
+	}
+
+	@Test
+	public void skyCoverFadesWithTheRest() {
+		post(from("a"), "command:setFog", Map.of("depth", 30, "skyCover", 0.8));
+		Environment from = area(0, 0);
+		Environment to = withFog(area(0, 0));
+		assertEquals(.4f, area(0, 0).interpolate(from, to, .5f).pluginSkyCover, 1e-6f);
+	}
+
+	@Test
+	public void setFogRejectsImpossibleSkyCover() {
+		for (Object cover : new Object[] { -0.1, 1.1, Float.NaN, "1" }) {
+			inbox.messages.clear();
+			post(from("a"), "command:setFog:1", Map.of("depth", 30, "skyCover", cover));
+			assertEquals("error:protocol:1", inbox.only().getName());
+		}
+		assertEquals(0, withFog(area(0, 0)).pluginSkyCover, 0);
+	}
+
+	@Test
 	public void pluginFogIsLeftOutWhenNotEnabled() {
 		post(from("a"), "command:setFog", Map.of("depth", 30, "color", Color.RED, "groundFog", 1));
 		Environment area = area(10, .2f);
@@ -594,7 +674,7 @@ public class HdApiTest {
 		Environment fogged = withFog(area(0, 0));
 		assertEquals(40, fogged.fogDepth, 0);
 		assertEquals(.7f, fogged.groundFogOpacity, 0);
-		// The deepest fog with a colour sets the colour
+		// The deepest fog with a color sets the color
 		assertArrayEquals(ColorUtils.rgb(Color.RED), fogged.getPluginFogColor(), 0);
 
 		post(from("c"), "command:setFog", Map.of("depth", 30, "color", Color.BLUE));
@@ -617,14 +697,14 @@ public class HdApiTest {
 	@Test
 	public void fogColorFadesInFromItselfAndOutKeepingIt() {
 		post(from("a"), "command:setFog", Map.of("depth", 30, "color", Color.RED));
-		// Fading in from no plugin fog starts from the new colour, so it doesn't pass through black
+		// Fading in from no plugin fog starts from the new color, so it doesn't pass through black
 		Environment from = area(0, 0);
 		Environment to = from.copy();
 		fogRegistry.applyTo(from, to, true);
 		assertArrayEquals(ColorUtils.rgb(Color.RED), from.getPluginFogColor(), 0);
 		assertEquals(0, from.pluginFogAmount, 0);
 
-		// Fading out keeps the colour, so only the amount changes
+		// Fading out keeps the color, so only the amount changes
 		post(from("a"), "command:setFog", Map.of("depth", -1));
 		Environment fadeFrom = to.copy();
 		Environment fadeTo = area(0, 0);
@@ -743,7 +823,7 @@ public class HdApiTest {
 		Environment area = area(6.5f, 0);
 		assertEquals(0, PluginAtmosphereRegistry.getHaze(withFog(area)), 0);
 		post(from("a"), "command:setFog", Map.of("depth", 30));
-		assertEquals("No colour to show", 0, PluginAtmosphereRegistry.getHaze(withFog(area)), 0);
+		assertEquals("No color to show", 0, PluginAtmosphereRegistry.getHaze(withFog(area)), 0);
 		post(from("a"), "command:setFog", Map.of("depth", 30, "color", Color.GRAY));
 		assertEquals(.95f, PluginAtmosphereRegistry.getHaze(withFog(area)), .001f);
 		// Never entirely opaque, since that would take an infinite density

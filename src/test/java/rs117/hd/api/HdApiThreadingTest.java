@@ -318,7 +318,7 @@ public class HdApiThreadingTest {
 				post(sender, "command:setFog", Map.of("depth", thread + 1, "color", new Color(thread), "groundFog", thread / 10.0));
 				writers.decrementAndGet();
 			} else {
-				// Readers, like the client thread: only depths some sender set, and a colour only with its sender's fog
+				// Readers, like the client thread: only depths some sender set, and a color only with its sender's fog
 				do {
 					Environment fogged = withFog();
 					assertTrue("Read depth " + fogged.fogDepth, fogged.fogDepth >= 0 && fogged.fogDepth <= writerCount);
