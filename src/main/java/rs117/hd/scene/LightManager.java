@@ -135,6 +135,9 @@ public class LightManager {
 	@Inject
 	private SceneManager sceneManager;
 
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
 	@Getter
 	private final ArrayList<Light> lights = new ArrayList<>();
 	@Getter
@@ -154,6 +157,7 @@ public class LightManager {
 	public void loadConfig(Gson gson, ResourcePath path) {
 		LightDefinition[] lights;
 		try (var ignored = gamevalManager.obtainHandle()) {
+			path = resourcePacks.resolveJson("lights.json", path);
 			lights = path.loadJson(gson, LightDefinition[].class);
 			if (lights == null) {
 				log.warn("Skipping empty lights.json");
@@ -205,6 +209,12 @@ public class LightManager {
 	public void startUp() {
 		LIGHTS_PATH.watch(path -> loadConfig(plugin.getGson(), path));
 		eventBus.register(this);
+	}
+
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (resourcePacks.changed("lights.json"))
+			loadConfig(plugin.getGson(), LIGHTS_PATH);
 	}
 
 	public void shutDown() {

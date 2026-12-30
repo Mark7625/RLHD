@@ -14,6 +14,8 @@ import javax.inject.Singleton;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import rs117.hd.HdPlugin;
 import rs117.hd.HdPluginConfig;
 import rs117.hd.config.DaylightCycle;
@@ -75,6 +77,12 @@ public class SkyManager {
 	@Inject
 	private EnvironmentManager environmentManager;
 
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
+	@Inject
+	private EventBus eventBus;
+
 	private final Random random = new Random(SEED);
 
 	private FileWatcher.UnregisterCallback fileWatcher;
@@ -135,18 +143,28 @@ public class SkyManager {
 	}
 
 	public void startUp() {
-		fileWatcher = SKY_PRESETS_PATH.watch((path, first) -> {
-			try {
-				loadPresets(path);
-				if (!first)
-					clientThread.invoke(environmentManager::reload);
-			} catch (IOException ex) {
-				log.error("Failed to load sky presets:", ex);
-			}
-		});
+		eventBus.register(this);
+		fileWatcher = SKY_PRESETS_PATH.watch((path, first) -> reload(first));
+	}
+
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (resourcePacks.changed("sky_presets.json"))
+			reload(false);
+	}
+
+	private void reload(boolean first) {
+		try {
+			loadPresets(SKY_PRESETS_PATH);
+			if (!first)
+				clientThread.invoke(environmentManager::reload);
+		} catch (IOException ex) {
+			log.error("Failed to load sky presets:", ex);
+		}
 	}
 
 	public void shutDown() {
+		eventBus.unregister(this);
 		state.cycleActive = false;
 		interruptedFrom = null;
 		if (fileWatcher != null)
@@ -158,6 +176,7 @@ public class SkyManager {
 
 	private void loadPresets(ResourcePath path) throws IOException {
 		var gson = plugin.getGson();
+		path = resourcePacks.resolveJson("sky_presets.json", path);
 		JsonArray rawDefinitions = path.loadJson(gson, JsonArray.class);
 		if (rawDefinitions == null)
 			throw new IOException("Empty or invalid: " + path);

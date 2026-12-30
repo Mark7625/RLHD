@@ -111,7 +111,7 @@ public class ResourcePath {
 		this.path = null;
 	}
 
-	private ResourcePath(@Nullable ResourcePath root, String... parts) {
+	protected ResourcePath(@Nullable ResourcePath root, String... parts) {
 		this.root = root;
 		this.path = normalize(parts);
 	}
@@ -305,6 +305,10 @@ public class ResourcePath {
 	public <T> T loadJson(Gson gson, Class<T> type) throws IOException {
 		try (BufferedReader reader = toReader()) {
 			return gson.fromJson(reader, type);
+		} catch (IOException ex) {
+			throw ex;
+		} catch (RuntimeException ex) {
+			throw new IOException("Invalid JSON: " + this, ex);
 		}
 	}
 

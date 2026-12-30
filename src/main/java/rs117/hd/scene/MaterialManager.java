@@ -42,6 +42,8 @@ import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import org.lwjgl.opengl.*;
 import rs117.hd.HdPlugin;
 import rs117.hd.HdPluginConfig;
@@ -99,6 +101,12 @@ public class MaterialManager {
 	@Inject
 	private SceneManager sceneManager;
 
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
+	@Inject
+	private EventBus eventBus;
+
 	public UBOMaterials uboMaterials;
 
 	public static class TextureLayer {
@@ -117,10 +125,12 @@ public class MaterialManager {
 	private FileWatcher.UnregisterCallback fileWatcher;
 
 	public void startUp() {
+		eventBus.register(this);
 		fileWatcher = MATERIALS_PATH.watch((path, isFirst) -> reload(isFirst));
 	}
 
 	public void shutDown() {
+		eventBus.unregister(this);
 		if (fileWatcher != null)
 			fileWatcher.unregister();
 		fileWatcher = null;
@@ -158,8 +168,11 @@ public class MaterialManager {
 		try {
 			materials = loadMaterials(MATERIALS_PATH);
 			log.debug("Loaded {} materials", materials.length);
-		} catch (IOException ex) {
-			throw new IllegalStateException("Failed to load materials:", ex);
+		} catch (Exception ex) {
+			if (MATERIALS == null)
+				throw new IllegalStateException("Failed to load materials:", ex);
+			log.error("Failed to load materials:", ex);
+			return;
 		}
 
 		clientThread.invoke(() -> {
@@ -179,9 +192,21 @@ public class MaterialManager {
 		// so we parse the JSON manually into a JsonArray, which we can process to copy default
 		// values from parent materials in the correct order.
 		var gson = plugin.getGson();
-		var rawMaterials = path.loadJson(gson, JsonArray.class);
-		if (rawMaterials == null)
-			throw new IOException("Empty or invalid: " + path);
+		ResourcePath overlay = resourcePacks.resolveJson("materials.json", path);
+		JsonArray rawMaterials;
+		try {
+			rawMaterials = overlay.loadJson(gson, JsonArray.class);
+			if (rawMaterials == null)
+				throw new IOException("Empty or invalid: " + overlay);
+			path = overlay;
+		} catch (Exception ex) {
+			if (overlay == path)
+				throw ex instanceof IOException ? (IOException) ex : new IOException(ex);
+			log.error("Failed to load pack materials from {}, falling back to classic:", overlay, ex);
+			rawMaterials = path.loadJson(gson, JsonArray.class);
+			if (rawMaterials == null)
+				throw new IOException("Empty or invalid: " + path);
+		}
 
 		var rawMaterialMap = new HashMap<String, JsonObject>();
 		var validMaterials = new ArrayList<JsonObject>();
@@ -249,6 +274,12 @@ public class MaterialManager {
 
 		checkForReplacementLoops(materials);
 		return materials;
+	}
+
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (resourcePacks.changed("materials.json"))
+			reload(false);
 	}
 
 	private void swapMaterials(Material[] parsedMaterials, boolean skipSceneReload) {

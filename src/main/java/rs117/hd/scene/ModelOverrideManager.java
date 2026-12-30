@@ -12,6 +12,8 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.api.gameval.*;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import rs117.hd.HdPlugin;
 import rs117.hd.renderer.zone.SceneManager;
 import rs117.hd.scene.model_overrides.ModelOverride;
@@ -48,22 +50,39 @@ public class ModelOverrideManager {
 	@Inject
 	private FishingSpotReplacer fishingSpotReplacer;
 
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
+	@Inject
+	private EventBus eventBus;
+
 	private final Int2ObjectHashMap<ModelOverride> modelOverrides = new Int2ObjectHashMap<>();
 	private final IntHashSet detailCullingBlacklist = new IntHashSet();
 
 	private FileWatcher.UnregisterCallback fileWatcher;
 
 	public void startUp() {
-		fileWatcher = MODEL_OVERRIDES_PATH.watch((path, first) -> {
+		eventBus.register(this);
+		fileWatcher = MODEL_OVERRIDES_PATH.watch((path, first) -> reloadFromDisk(first));
+	}
+
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (resourcePacks.changed("model_overrides.json"))
+			reloadFromDisk(false);
+	}
+
+	private void reloadFromDisk(boolean first) {
 			gamevalManager.loadGamevals();
 			clientThread.invoke(() -> {
 				try (var gamevals = gamevalManager.obtainHandle()) {
 					sceneManager.getLoadingLock().lock();
 					sceneManager.completeAllStreaming();
 
-					ModelOverride[] parsedOverrides = path.loadJson(plugin.getGson(), ModelOverride[].class);
+					ModelOverride[] parsedOverrides = resourcePacks.resolveJson("model_overrides.json", MODEL_OVERRIDES_PATH)
+						.loadJson(plugin.getGson(), ModelOverride[].class);
 					if (parsedOverrides == null)
-						throw new IOException("Empty or invalid: " + path);
+						throw new IOException("Empty or invalid: " + MODEL_OVERRIDES_PATH);
 
 					modelOverrides.clear();
 					for (ModelOverride override : parsedOverrides) {
@@ -114,10 +133,10 @@ public class ModelOverrideManager {
 					log.trace("loadingLock unlocked - holdCount: {}", sceneManager.getLoadingLock().getHoldCount());
 				}
 			});
-		});
 	}
 
 	public void shutDown() {
+		eventBus.unregister(this);
 		if (fileWatcher != null)
 			fileWatcher.unregister();
 		fileWatcher = null;

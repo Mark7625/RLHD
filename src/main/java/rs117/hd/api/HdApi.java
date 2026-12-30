@@ -3,22 +3,29 @@ package rs117.hd.api;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.SetMultimap;
 import java.awt.Color;
+import java.io.File;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Model;
+import net.runelite.client.RuneLite;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.PluginMessage;
 import rs117.hd.model.PluginModelRegistry;
 import rs117.hd.scene.PluginAtmosphereRegistry;
+import rs117.hd.scene.PluginResourcePackRegistry;
 
 /**
  * Lets other plugins talk to 117 HD through {@link PluginMessage}s on RuneLite's {@link EventBus}:
@@ -64,8 +71,15 @@ import rs117.hd.scene.PluginAtmosphereRegistry;
  *   light and the ambient light, 1 (the default) leaving it unchanged; both at 1 clears the sender's dimming. Applies
  *   with or without the day-night cycle, after night adaptation, and fades like setFog, over the optional "fade".
  *   When several plugins dim the light, the darkest wins. Synchronous, no result.
+ * - setResourcePacks: the optional "overlay" {@link String} is a folder of already merged pack files inside
+ *   {@code .runelite}. 117 HD reads those files first, then its classic built-in assets. The optional "tzhaarReskin" {@link Boolean} turns the
+ *   TzHaar city reskin on. The optional "disabledMaterials" {@link List} of {@link String}s skips those texture
+ *   names so vanilla textures can show through. Replaces any overlay the sender set earlier. Other senders keep
+ *   theirs; when several provide the same file, the latest wins. Synchronous, no result. Reloading the overlay
+ *   files happens afterwards, off the sender's thread.
  * - reset: clears everything the sender has set up: its subscriptions, the models it assigned object IDs or made
- *   unlit, its fog and its dimming. Synchronous, no result.
+ *   unlit, its fog, its dimming and its resource packs. Pack files are reloaded only when that sender actually
+ *   had an overlay. Synchronous, no result.
  */
 @Slf4j
 @Singleton
@@ -95,6 +109,7 @@ public class HdApi {
 		setUnlit(false, false),
 		setFog(false, false),
 		setLight(false, false),
+		setResourcePacks(false, false),
 		reset(false, false),
 		;
 
@@ -137,11 +152,23 @@ public class HdApi {
 	@Inject
 	private PluginAtmosphereRegistry pluginAtmosphere;
 
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
 	private final SetMultimap<Event, String> subscribers = HashMultimap.create();
+	@Nullable
+	private ExecutorService packReloadExecutor;
 
 	public void startUp() {
 		// A message handled on another thread during the last shutdown may have left state behind
 		clear();
+		if (packReloadExecutor != null)
+			packReloadExecutor.shutdownNow();
+		packReloadExecutor = Executors.newSingleThreadExecutor(runnable -> {
+			Thread thread = new Thread(runnable, "117hd-resource-packs");
+			thread.setDaemon(true);
+			return thread;
+		});
 		eventBus.register(this);
 		send(EVERYONE, Type.event, Event.startup.name(), null, Map.of());
 	}
@@ -149,6 +176,10 @@ public class HdApi {
 	public void shutDown() {
 		send(EVERYONE, Type.event, Event.shutdown.name(), null, Map.of());
 		eventBus.unregister(this);
+		ExecutorService executor = packReloadExecutor;
+		packReloadExecutor = null;
+		if (executor != null)
+			executor.shutdownNow();
 		clear();
 	}
 
@@ -158,6 +189,7 @@ public class HdApi {
 		}
 		pluginModels.clear();
 		pluginAtmosphere.clear();
+		resourcePacks.clear();
 	}
 
 	public boolean hasSubscriberFor(Event event) {
@@ -343,14 +375,54 @@ public class HdApi {
 				);
 				break;
 			}
+			case setResourcePacks: {
+				Boolean tzhaarReskin = argument(data, "tzhaarReskin", Boolean.class, true);
+				String overlay = argument(data, "overlay", String.class, true);
+				if (overlay != null && !overlay.isEmpty() && !PluginResourcePackRegistry.isInsideRuneliteDir(new File(overlay)))
+					throw new IllegalArgumentException("setResourcePacks: overlay must be inside " + RuneLite.RUNELITE_DIR);
+				if (resourcePacks.setOverlay(
+					sender,
+					overlay,
+					tzhaarReskin != null && tzhaarReskin,
+					parseDisabledMaterials(data.get("disabledMaterials"))
+				))
+					postPacksChanged();
+				break;
+			}
 			case reset:
 				for (Event event : Event.values())
 					setSubscribed(sender, event, false);
 				pluginModels.clear(sender);
 				pluginAtmosphere.clear(sender);
+				if (resourcePacks.clear(sender))
+					postPacksChanged();
 				break;
 		}
 		return CompletableFuture.completedFuture(Map.of());
+	}
+
+	private void postPacksChanged() {
+		ExecutorService executor = packReloadExecutor;
+		if (executor == null) {
+			eventBus.post(new PluginResourcePackRegistry.PluginResourcePacksChanged());
+			return;
+		}
+		executor.execute(() -> eventBus.post(new PluginResourcePackRegistry.PluginResourcePacksChanged()));
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Set<String> parseDisabledMaterials(Object value) {
+		if (value == null)
+			return Set.of();
+		if (!(value instanceof List))
+			throw new IllegalArgumentException("Expected \"disabledMaterials\" to be a List");
+		Set<String> ids = new LinkedHashSet<>();
+		for (Object id : (List<Object>) value) {
+			if (!(id instanceof String) || ((String) id).isEmpty())
+				throw new IllegalArgumentException("Expected \"disabledMaterials\" IDs to be Strings");
+			ids.add((String) id);
+		}
+		return ids;
 	}
 
 	private static <T> T argument(Map<String, Object> data, String key, Class<T> type, boolean optional) {

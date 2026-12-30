@@ -38,6 +38,8 @@ import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.*;
 import rs117.hd.HdPluginConfig;
@@ -62,10 +64,16 @@ public class TextureManager {
 	private ClientThread clientThread;
 
 	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
+	@Inject
 	private ScheduledExecutorService executor;
 
 	@Inject
 	private HdPluginConfig config;
+
+	@Inject
+	private EventBus eventBus;
 
 	@Inject
 	private MaterialManager materialManager;
@@ -80,6 +88,7 @@ public class TextureManager {
 	public void startUp() {
 		assert vanillaTexturesAvailable();
 		vanillaImage = new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB);
+		eventBus.register(this);
 
 		TEXTURE_PATH.watch((path, first) -> {
 			if (first) return;
@@ -106,6 +115,7 @@ public class TextureManager {
 		pixelBuffer = null;
 		scaledImage = null;
 		vanillaImage = null;
+		eventBus.unregister(this);
 	}
 
 	public boolean vanillaTexturesAvailable() {
@@ -176,6 +186,20 @@ public class TextureManager {
 
 	@Nullable
 	public BufferedImage loadTexture(String filename) {
+		if (resourcePacks.isMaterialDisabled(filename))
+			return null;
+
+		for (String ext : SUPPORTED_IMAGE_EXTENSIONS) {
+			ResourcePath path = resourcePacks.texture(filename, ext);
+			if (path == null)
+				continue;
+			try {
+				return path.loadImage();
+			} catch (Exception ex) {
+				log.trace("Unable to load texture: {}", path, ex);
+			}
+		}
+
 		for (String ext : SUPPORTED_IMAGE_EXTENSIONS) {
 			ResourcePath path = TEXTURE_PATH.resolve(filename + "." + ext);
 			try {
@@ -240,5 +264,16 @@ public class TextureManager {
 			final float maxSamples = glGetFloat(EXTTextureFilterAnisotropic.GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT);
 			glTexParameterf(GL_TEXTURE_2D_ARRAY, EXTTextureFilterAnisotropic.GL_TEXTURE_MAX_ANISOTROPY_EXT, clamp(level, 1, maxSamples));
 		}
+	}
+
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (!resourcePacks.changed("materials") && !resourcePacks.changed("materials.json") && !resourcePacks.changed("disabledMaterials"))
+			return;
+		for (var layer : materialManager.textureLayers)
+			layer.needsUpload = true;
+
+		if (debounce == null || debounce.cancel(false) || debounce.isDone())
+			debounce = executor.schedule(() -> clientThread.invoke(materialManager::uploadTextures), 100, TimeUnit.MILLISECONDS);
 	}
 }

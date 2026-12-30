@@ -30,6 +30,8 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import rs117.hd.HdPlugin;
 import rs117.hd.opengl.uniforms.UBOWaterTypes;
 import rs117.hd.renderer.zone.SceneManager;
@@ -66,6 +68,12 @@ public class WaterTypeManager {
 	@Inject
 	private SceneManager sceneManager;
 
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
+	@Inject
+	private EventBus eventBus;
+
 	public static WaterType[] WATER_TYPES = {};
 
 	public UBOWaterTypes uboWaterTypes;
@@ -74,14 +82,25 @@ public class WaterTypeManager {
 	private FileWatcher.UnregisterCallback fileWatcher;
 
 	public void startUp() {
-		fileWatcher = WATER_TYPES_PATH.watch((path, first) -> clientThread.invoke(() -> {
+		eventBus.register(this);
+		fileWatcher = WATER_TYPES_PATH.watch((path, first) -> clientThread.invoke(() -> reload(first)));
+	}
+
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (resourcePacks.changed("water_types.json"))
+			clientThread.invoke(() -> reload(false));
+	}
+
+	private void reload(boolean first) {
 			try {
 				sceneManager.getLoadingLock().lock();
 				sceneManager.completeAllStreaming();
 
-				var rawWaterTypes = path.loadJson(plugin.getGson(), WaterType[].class);
+				var rawWaterTypes = resourcePacks.resolveJson("water_types.json", WATER_TYPES_PATH)
+					.loadJson(plugin.getGson(), WaterType[].class);
 				if (rawWaterTypes == null)
-					throw new IOException("Empty or invalid: " + path);
+					throw new IOException("Empty or invalid: " + WATER_TYPES_PATH);
 				log.debug("Loaded {} water types", rawWaterTypes.length);
 
 				var waterTypes = new WaterType[rawWaterTypes.length + 1];
@@ -151,10 +170,10 @@ public class WaterTypeManager {
 				sceneManager.getLoadingLock().unlock();
 				log.trace("loadingLock unlocked - holdCount: {}", sceneManager.getLoadingLock().getHoldCount());
 			}
-		}));
 	}
 
 	public void shutDown() {
+		eventBus.unregister(this);
 		if (fileWatcher != null)
 			fileWatcher.unregister();
 		fileWatcher = null;

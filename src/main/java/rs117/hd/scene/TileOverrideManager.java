@@ -15,6 +15,8 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.api.coords.*;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import rs117.hd.HdPlugin;
 import rs117.hd.renderer.zone.SceneManager;
 import rs117.hd.scene.areas.Area;
@@ -51,16 +53,30 @@ public class TileOverrideManager {
 	@Inject
 	private SceneManager sceneManager;
 
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
+	@Inject
+	private EventBus eventBus;
+
 	private FileWatcher.UnregisterCallback fileWatcher;
 	private boolean trackReplacements;
 	private List<TileOverride> anyMatchOverrides;
 	private Int2ObjectHashMap<List<TileOverride>> idMatchOverrides;
 
 	public void startUp() {
+		eventBus.register(this);
 		fileWatcher = TILE_OVERRIDES_PATH.watch((path, first) -> clientThread.invoke(() -> reload(first)));
 	}
 
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (resourcePacks.changed("tile_overrides.json"))
+			clientThread.invoke(() -> reload(false));
+	}
+
 	public void shutDown() {
+		eventBus.unregister(this);
 		if (fileWatcher != null)
 			fileWatcher.unregister();
 		OVERRIDES = null;
@@ -76,7 +92,8 @@ public class TileOverrideManager {
 			sceneManager.getLoadingLock().lock();
 			sceneManager.completeAllStreaming();
 
-			TileOverride[] allOverrides = TILE_OVERRIDES_PATH.loadJson(plugin.getGson(), TileOverride[].class);
+			TileOverride[] allOverrides = resourcePacks.resolveJson("tile_overrides.json", TILE_OVERRIDES_PATH)
+				.loadJson(plugin.getGson(), TileOverride[].class);
 			if (allOverrides == null)
 				throw new IOException("Empty or invalid: " + TILE_OVERRIDES_PATH);
 

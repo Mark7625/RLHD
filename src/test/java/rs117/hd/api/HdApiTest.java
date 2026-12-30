@@ -5,12 +5,16 @@ import java.awt.Color;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.runelite.api.Model;
+import net.runelite.client.RuneLite;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.PluginMessage;
@@ -19,6 +23,8 @@ import org.junit.Before;
 import org.junit.Test;
 import rs117.hd.model.PluginModelRegistry;
 import rs117.hd.scene.PluginAtmosphereRegistry;
+import rs117.hd.scene.PluginResourcePackRegistry;
+import rs117.hd.utils.ResourcePath;
 import rs117.hd.scene.environments.Environment;
 import rs117.hd.utils.ColorUtils;
 
@@ -94,6 +100,7 @@ public class HdApiTest {
 	private TestHdApi api;
 	private PluginModelRegistry registry;
 	private PluginAtmosphereRegistry fogRegistry;
+	private PluginResourcePackRegistry packRegistry;
 	private Inbox inbox;
 
 	@Before
@@ -103,6 +110,7 @@ public class HdApiTest {
 		api = injector.getInstance(TestHdApi.class);
 		registry = injector.getInstance(PluginModelRegistry.class);
 		fogRegistry = injector.getInstance(PluginAtmosphereRegistry.class);
+		packRegistry = injector.getInstance(PluginResourcePackRegistry.class);
 		inbox = new Inbox();
 		eventBus.register(inbox);
 		api.startUp();
@@ -976,5 +984,155 @@ public class HdApiTest {
 		post(from("a"), "command:ping:1");
 		assertTrue(inbox.messages.isEmpty());
 		api.startUp();
+	}
+
+	@Test
+	public void setResourcePacksAppliesOverlaysAndTzhaar() throws Exception {
+		Path pack = overlayDir("hd-pack");
+
+		post(from("resource-packs"), "command:setResourcePacks", Map.of(
+			"overlay", pack.toAbsolutePath().toString(),
+			"tzhaarReskin", true
+		));
+		assertTrue(inbox.messages.isEmpty());
+		assertTrue(packRegistry.isTzhaarReskin());
+		assertTrue(packRegistry.hasOverlay());
+	}
+
+	@Test
+	public void setResourcePacksRejectsBadArguments() {
+		post(from("a"), "command:setResourcePacks:1", Map.of("tzhaarReskin", "yes"));
+		assertEquals("error:protocol:1", inbox.only().getName());
+		assertTrue(((String) inbox.only().getData().get("message")).startsWith("setResourcePacks: "));
+
+		inbox.messages.clear();
+		post(from("a"), "command:setResourcePacks:2", Map.of("disabledMaterials", "GRASS"));
+		assertEquals("error:protocol:2", inbox.only().getName());
+	}
+
+	@Test
+	public void resetClearsOnlyTheSendersResourcePacks() throws Exception {
+		Path pack = overlayDir("hd-pack");
+
+		post(from("a"), "command:setResourcePacks", Map.of(
+			"overlay", pack.toAbsolutePath().toString(),
+			"tzhaarReskin", true
+		));
+		post(from("b"), "command:reset");
+		assertTrue(packRegistry.isTzhaarReskin());
+		assertTrue(packRegistry.hasOverlay());
+
+		post(from("a"), "command:reset");
+		assertFalse(packRegistry.isTzhaarReskin());
+		assertFalse(packRegistry.hasOverlay());
+	}
+
+	@Test
+	public void resetWithoutPacksDoesNotReloadPacks() throws Exception {
+		AtomicInteger changes = watchPackChanges();
+		post(from("weather"), "command:reset");
+		Thread.sleep(150);
+		assertEquals(0, changes.get());
+
+		Path pack = overlayDir("hd-pack");
+		post(from("a"), "command:setResourcePacks", Map.of("overlay", pack.toAbsolutePath().toString()));
+		waitForPackChanges(changes, 1);
+		post(from("weather"), "command:reset");
+		Thread.sleep(150);
+		assertEquals(1, changes.get());
+		assertTrue(packRegistry.hasOverlay());
+	}
+
+	@Test
+	public void setResourcePacksKeepsEachSendersOverlay() throws Exception {
+		Path first = overlayDir("hd-pack-a");
+		Path second = overlayDir("hd-pack-b");
+		Files.createDirectories(first.resolve("materials"));
+		Files.createDirectories(second.resolve("materials"));
+		Files.write(first.resolve("materials").resolve("grass_1.png"), new byte[] { 1 });
+		Files.write(second.resolve("materials").resolve("dirt_1.png"), new byte[] { 2 });
+
+		post(from("a"), "command:setResourcePacks", Map.of("overlay", first.toAbsolutePath().toString()));
+		post(from("b"), "command:setResourcePacks", Map.of("overlay", second.toAbsolutePath().toString()));
+		assertNotNull(packRegistry.texture("grass_1", "png"));
+		assertNotNull(packRegistry.texture("dirt_1", "png"));
+
+		post(from("b"), "command:reset");
+		assertNotNull(packRegistry.texture("grass_1", "png"));
+		assertNull(packRegistry.texture("dirt_1", "png"));
+		assertTrue(packRegistry.hasOverlay("a"));
+		assertFalse(packRegistry.hasOverlay("b"));
+	}
+
+	@Test
+	public void setResourcePacksReloadsWhenTheSameOverlayIsSentAgain() throws Exception {
+		AtomicInteger changes = watchPackChanges();
+		Path pack = overlayDir("hd-pack");
+		Files.write(pack.resolve("lights.json"), "[]".getBytes());
+
+		post(from("a"), "command:setResourcePacks", Map.of("overlay", pack.toAbsolutePath().toString()));
+		waitForPackChanges(changes, 1);
+
+		post(from("a"), "command:setResourcePacks", Map.of("overlay", pack.toAbsolutePath().toString()));
+		Thread.sleep(150);
+		assertEquals(1, changes.get());
+
+		Files.write(pack.resolve("lights.json"), "[{\"description\":\"test\"}]".getBytes());
+		post(from("a"), "command:setResourcePacks", Map.of("overlay", pack.toAbsolutePath().toString()));
+		waitForPackChanges(changes, 2);
+		assertTrue(packRegistry.changed("lights.json"));
+		assertFalse(packRegistry.changed("tile_overrides.json"));
+	}
+
+	@Test
+	public void resolveJsonFallsBackWhenOverlayJsonHasAMissingComma() throws Exception {
+		Path overlay = overlayDir("hd-pack");
+		Path classic = Files.createTempFile("classic-environments", ".json");
+		classic.toFile().deleteOnExit();
+		Files.write(
+			overlay.resolve("environments.json"),
+			("[\n  { \"area\": \"VARROCK\" \"fogDepth\": 20 },\n  { \"area\": \"FALADOR\", \"fogDepth\": 30 }\n]").getBytes()
+		);
+		Files.write(classic, "[{\"area\":\"OVERWORLD\"}]".getBytes());
+
+		post(from("a"), "command:setResourcePacks", Map.of("overlay", overlay.toAbsolutePath().toString()));
+		ResourcePath classicPath = ResourcePath.path(classic.toFile());
+		assertEquals(classicPath, packRegistry.resolveJson("environments.json", classicPath));
+	}
+
+	@Test
+	public void setResourcePacksRejectsOverlayOutsideRuneliteDir() throws Exception {
+		Path pack = Files.createTempDirectory("hd-pack-outside");
+		pack.toFile().deleteOnExit();
+
+		post(from("a"), "command:setResourcePacks:1", Map.of("overlay", pack.toAbsolutePath().toString()));
+		assertEquals("error:protocol:1", inbox.only().getName());
+		assertFalse(packRegistry.hasOverlay());
+	}
+
+	private static Path overlayDir(String prefix) throws Exception {
+		Path root = RuneLite.RUNELITE_DIR.toPath().resolve("hdresourcepacks-test");
+		Files.createDirectories(root);
+		Path dir = Files.createTempDirectory(root, prefix);
+		dir.toFile().deleteOnExit();
+		return dir;
+	}
+
+	private AtomicInteger watchPackChanges() {
+		AtomicInteger changes = new AtomicInteger();
+		eventBus.register(new Object() {
+			@Subscribe
+			public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+				changes.incrementAndGet();
+			}
+		});
+		return changes;
+	}
+
+	private static void waitForPackChanges(AtomicInteger changes, int expected) throws InterruptedException {
+		long deadline = System.currentTimeMillis() + 2000;
+		while (changes.get() < expected && System.currentTimeMillis() < deadline)
+			Thread.sleep(20);
+		assertEquals(expected, changes.get());
 	}
 }

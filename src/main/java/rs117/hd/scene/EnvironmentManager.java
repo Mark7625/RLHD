@@ -25,8 +25,10 @@
 package rs117.hd.scene;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -35,6 +37,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import rs117.hd.HdPlugin;
 import rs117.hd.HdPluginConfig;
 import rs117.hd.config.DaylightCycle;
@@ -74,6 +78,12 @@ public class EnvironmentManager {
 
 	@Inject
 	private PluginAtmosphereRegistry pluginAtmosphere;
+
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
+
+	@Inject
+	private EventBus eventBus;
 
 	private final Map<String, Integer> varbitConditionVars = new HashMap<>();
 	private final Map<String, Integer> varpConditionVars = new HashMap<>();
@@ -128,6 +138,7 @@ public class EnvironmentManager {
 	private FileWatcher.UnregisterCallback fileWatcher;
 
 	public void startUp() {
+		eventBus.register(this);
 		fileWatcher = ENVIRONMENTS_PATH.watch((path, first) -> {
 			try (var gamevals = gamevalManager.obtainHandle()) {
 				var newEnvironments = loadEnvironments(path);
@@ -149,9 +160,21 @@ public class EnvironmentManager {
 	}
 
 	private Environment[] loadEnvironments(ResourcePath path) throws IOException {
-		Environment[] loaded = path.loadJson(plugin.getGson(), Environment[].class);
-		if (loaded == null)
-			throw new IOException("Empty or invalid: " + path);
+		ResourcePath overlay = resourcePacks.resolveJson("environments.json", path);
+		Environment[] loaded;
+		try {
+			loaded = overlay.loadJson(plugin.getGson(), Environment[].class);
+			if (loaded == null || loaded.length == 0)
+				throw new IOException("Empty or invalid: " + overlay);
+			path = overlay;
+		} catch (Exception ex) {
+			if (overlay == path)
+				throw ex instanceof IOException ? (IOException) ex : new IOException(ex);
+			log.error("Failed to load pack environments from {}, falling back to classic:", overlay, ex);
+			loaded = path.loadJson(plugin.getGson(), Environment[].class);
+			if (loaded == null || loaded.length == 0)
+				throw new IOException("Empty or invalid: " + path);
+		}
 
 		boolean skipLegacyTob = !config.legacyTobEnvironment();
 		boolean skipPohThemes = !config.pohThemeEnvironments();
@@ -181,6 +204,7 @@ public class EnvironmentManager {
 		fileWatcher = null;
 		environments = new Environment[0];
 		reset();
+		eventBus.unregister(this);
 	}
 
 	public void reset() {
@@ -563,5 +587,23 @@ public class EnvironmentManager {
 				return env;
 		}
 		return null;
+	}
+
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		if (!resourcePacks.changed("environments.json"))
+			return;
+		try (var gamevals = gamevalManager.obtainHandle()) {
+			var newEnvironments = loadEnvironments(ENVIRONMENTS_PATH);
+			clientThread.invoke(() -> {
+				swapEnvironments(newEnvironments, gamevals);
+				reset();
+				var ctx = plugin.getSceneContext();
+				if (ctx != null && client.getGameState().getState() >= GameState.LOGGED_IN.getState())
+					loadSceneEnvironments(ctx);
+			});
+		} catch (Exception ex) {
+			log.error("Failed to load environments:", ex);
+		}
 	}
 }

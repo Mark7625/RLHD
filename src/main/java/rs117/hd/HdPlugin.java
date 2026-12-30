@@ -113,6 +113,7 @@ import rs117.hd.scene.GroundMaterialManager;
 import rs117.hd.scene.LightManager;
 import rs117.hd.scene.MaterialManager;
 import rs117.hd.scene.ModelOverrideManager;
+import rs117.hd.scene.PluginResourcePackRegistry;
 import rs117.hd.scene.ProceduralGenerator;
 import rs117.hd.scene.SceneContext;
 import rs117.hd.scene.SkyManager;
@@ -296,6 +297,9 @@ public class HdPlugin extends Plugin {
 
 	@Inject
 	private ModelOverrideManager modelOverrideManager;
+
+	@Inject
+	private PluginResourcePackRegistry resourcePacks;
 
 	@Inject
 	private FishingSpotReplacer fishingSpotReplacer;
@@ -1807,6 +1811,20 @@ public class HdPlugin extends Plugin {
 		}
 	}
 
+	@Subscribe
+	public void onPluginResourcePacksChanged(PluginResourcePackRegistry.PluginResourcePacksChanged event) {
+		boolean tzhaarReskin = config.legacyTzHaarReskin() || resourcePacks.isTzhaarReskin();
+		if (tzhaarReskin == configLegacyTzHaarReskin)
+			return;
+		configLegacyTzHaarReskin = tzhaarReskin;
+		clientThread.invoke(() -> {
+			if (renderer == null)
+				return;
+			renderer.clearCaches();
+			renderer.reloadScene();
+		});
+	}
+
 	public boolean isLoadingScene() {
 		return renderer.isLoadingScene();
 	}
@@ -1827,7 +1845,7 @@ public class HdPlugin extends Plugin {
 		configGroundBlendingColors = groundBlending.colors;
 		configGroundBlendingTextures = groundBlending.textures;
 		configModelTextures = config.modelTextures();
-		configLegacyTzHaarReskin = config.legacyTzHaarReskin();
+		configLegacyTzHaarReskin = config.legacyTzHaarReskin() || resourcePacks.isTzhaarReskin();
 		configProjectileLights = config.projectileLights();
 		configNpcLights = config.npcLights();
 		configPetLights = config.petLights();
