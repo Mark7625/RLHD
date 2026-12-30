@@ -89,6 +89,19 @@ public class Environment {
 	public float groundFogStart = -200;
 	public float groundFogEnd = -500;
 	public float groundFogOpacity = 0;
+	// Fog color another plugin asked for through the API, and how much of it to mix in
+	@Getter
+	private transient float[] pluginFogColor = new float[3];
+	public transient float pluginFogAmount = 0;
+	// The same at night, and how much of it to use instead of the area's own night sky
+	@Getter
+	private transient float[] pluginFogNightColor = new float[3];
+	public transient float pluginFogNightAmount = 0;
+	// How much of the sky other plugins' fog covers, through the API
+	public transient float pluginSkyCover = 0;
+	// How much other plugins dim the directional and ambient light, through the API
+	public transient float pluginDirectionalScale = 1;
+	public transient float pluginAmbientScale = 1;
 	@JsonAdapter(DegreesToRadians.class)
 	public float windAngle = 0.0f;
 	public float windSpeed = 15.0f;
@@ -207,6 +220,9 @@ public class Environment {
 		mix(underglowColor, from.underglowColor, to.underglowColor, t);
 		mix(shadowAngles, from.shadowAngles, to.shadowAngles, t);
 		mix(waterCausticsColor, from.waterCausticsColor, to.waterCausticsColor, t);
+		mix(pluginFogColor, from.pluginFogColor, to.pluginFogColor, t);
+		mix(pluginFogNightColor, from.pluginFogNightColor, to.pluginFogNightColor, t);
+		pluginFogNightAmount = mix(from.pluginFogNightAmount, to.pluginFogNightAmount, t);
 		fogDepth = mix(from.fogDepth, to.fogDepth, t);
 		nightExposure = mix(from.nightExposure, to.nightExposure, t);
 		ambientStrength = mix(from.ambientStrength, to.ambientStrength, t);
@@ -215,6 +231,10 @@ public class Environment {
 		groundFogStart = mix(from.groundFogStart, to.groundFogStart, t);
 		groundFogEnd = mix(from.groundFogEnd, to.groundFogEnd, t);
 		groundFogOpacity = mix(from.groundFogOpacity, to.groundFogOpacity, t);
+		pluginFogAmount = mix(from.pluginFogAmount, to.pluginFogAmount, t);
+		pluginSkyCover = mix(from.pluginSkyCover, to.pluginSkyCover, t);
+		pluginDirectionalScale = mix(from.pluginDirectionalScale, to.pluginDirectionalScale, t);
+		pluginAmbientScale = mix(from.pluginAmbientScale, to.pluginAmbientScale, t);
 		waterCausticsStrength = mix(from.waterCausticsStrength, to.waterCausticsStrength, t);
 		windAngle = mix(from.windAngle, to.windAngle, t);
 		windSpeed = mix(from.windSpeed, to.windSpeed, t);

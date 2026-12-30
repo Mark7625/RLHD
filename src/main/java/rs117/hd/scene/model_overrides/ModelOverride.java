@@ -42,6 +42,11 @@ public class ModelOverride
 	public static final ModelOverride UNLIT = new ModelOverride(true)
 		.material(Material.UNLIT)
 		.undoVanillaShading(false);
+	// For models other plugins make unlit through the API
+	public static final ModelOverride PLUGIN_UNLIT = new ModelOverride(true)
+		.material(Material.UNLIT)
+		.undoVanillaShading(false)
+		.castShadows(false);
 
 	private static final Set<Integer> EMPTY = new HashSet<>();
 

@@ -17,6 +17,7 @@ import rs117.hd.opengl.uniforms.UBOGlobal;
 import rs117.hd.overlays.FrameTimer;
 import rs117.hd.overlays.Timer;
 import rs117.hd.scene.EnvironmentManager;
+import rs117.hd.scene.PluginAtmosphereRegistry;
 import rs117.hd.scene.SkyManager;
 import rs117.hd.scene.daylight_cycle.SkyConfiguration;
 import rs117.hd.scene.daylight_cycle.SkyState;
@@ -92,9 +93,11 @@ public class SkyRenderer {
 		private final float[] sunDirectionalLight = new float[3];
 		private final float[] moonDirectionalLight = new float[3];
 		private final float[] fog = new float[3];
+		private final float[] pluginFog = new float[3];
 		private final float[] groundFogLight = new float[3];
 		private final float[] moonDisk = new float[3];
 		private float fogDensity;
+		private float pluginHaze;
 		private float fogHorizonAltitude;
 		private float visibility;
 		private float customGradient;
@@ -108,12 +111,14 @@ public class SkyRenderer {
 			mix(moonDirectionalLight, from.moonDirectionalLight, to.moonDirectionalLight, t);
 			mix(ambientLight, from.ambientLight, to.ambientLight, t);
 			mix(fog, from.fog, to.fog, t);
+			mix(pluginFog, from.pluginFog, to.pluginFog, t);
 			mix(groundFogLight, from.groundFogLight, to.groundFogLight, t);
 			mix(moonDisk, from.moonDisk, to.moonDisk, t);
 			mix(zenith, from.zenith, to.zenith, t);
 			mix(horizon, from.horizon, to.horizon, t);
 			mix(sunGlow, from.sunGlow, to.sunGlow, t);
 			fogDensity = mix(from.fogDensity, to.fogDensity, t);
+			pluginHaze = mix(from.pluginHaze, to.pluginHaze, t);
 			fogHorizonAltitude = mix(from.fogHorizonAltitude, to.fogHorizonAltitude, t);
 			visibility = mix(from.visibility, to.visibility, t);
 			customGradient = mix(from.customGradient, to.customGradient, t);
@@ -174,6 +179,7 @@ public class SkyRenderer {
 		multiply(ambientLight, ambientLight, env.ambientStrength);
 		copyTo(waterColor, env.getWaterColor());
 		copyTo(fogColor, env.getFogColor());
+		mix(fogColor, fogColor, env.getPluginFogColor(), env.pluginFogAmount);
 
 		if (skyEnabled) {
 			updateSky(skyManager.getState());
@@ -186,6 +192,9 @@ public class SkyRenderer {
 				multiply(ambientLight, ambientLight, exposure);
 				multiply(directionalLight, directionalLight, exposure);
 			}
+			// After night adaptation, so it doesn't brighten the dimming back up
+			multiply(ambientLight, ambientLight, env.pluginAmbientScale);
+			multiply(directionalLight, directionalLight, env.pluginDirectionalScale);
 			usesMoonShadows = false;
 			previousTransition = 1;
 			interruptedTransition = false;
@@ -341,10 +350,13 @@ public class SkyRenderer {
 		for (int i = 0; i < ambientLight.length; i++)
 			ambientLight[i] += .25f * (currentFrame.sunDirectionalLight[i] + currentFrame.moonDirectionalLight[i] - directionalLight[i]);
 		copyTo(fogColor, currentFrame.horizon);
-		plugin.uboSky.fogDensity.set(currentFrame.fogDensity);
+		// The frame itself is left as is, since an interrupted transition continues from it
+		float[] skyFogColor = copy(currentFrame.fog);
+		plugin.uboSky.fogDensity.set(PluginAtmosphereRegistry.addHaze(
+			skyFogColor, currentFrame.fogDensity, currentFrame.pluginFog, currentFrame.pluginHaze));
 		plugin.uboSky.fogHorizonHeight.set(sin(currentFrame.fogHorizonAltitude * DEG_TO_RAD));
 		plugin.uboSky.visibility.set(currentFrame.visibility);
-		plugin.uboSky.fogColor.set(currentFrame.fog);
+		plugin.uboSky.fogColor.set(skyFogColor);
 		plugin.uboSky.groundFogLight.set(currentFrame.groundFogLight);
 		plugin.uboSky.customGradient.set(currentFrame.customGradient);
 		plugin.uboSky.moonDiskColor.set(currentFrame.moonDisk);
@@ -368,19 +380,20 @@ public class SkyRenderer {
 		// fogDepth is an artistic density control, not a physical extinction coefficient.
 		float defaultDensity = max(0, env.fogDepth) / 100;
 		out.fogDensity = max(0, sky.skyFogDensity < 0 ? defaultDensity : sky.skyFogDensity);
+		out.pluginHaze = PluginAtmosphereRegistry.getHaze(env);
 		out.fogHorizonAltitude = clamp(sky.skyFogHorizonAltitude, -90, 90);
-		out.visibility = saturate(sky.skyVisibility);
+		out.visibility = saturate(sky.skyVisibility) * (1 - env.pluginSkyCover);
 		copyTo(out.fog, endpointSample.horizon);
-		if (sky.skyFogColor != null) {
-			// Darken the haze before it clears, rather than replacing it with the bright sunset horizon.
-			float nightBlend = smoothstep(5, -5, sunAltDeg);
-			for (int i = 0; i < out.fog.length; i++) {
-				float nightColor = sky.customGradient ?
-					endpointSample.horizon[i] :
-					sky.nightHorizonColor[i] * sky.nightHorizonStrength;
-				out.fog[i] = mix(sky.skyFogColor[i], nightColor, nightBlend);
-			}
-		}
+		// Darken the haze before it clears, rather than replacing it with the bright sunset horizon.
+		float nightBlend = smoothstep(5, -5, sunAltDeg);
+		float[] nightColor = sky.customGradient ?
+			copy(endpointSample.horizon) :
+			multiply(sky.nightHorizonColor, sky.nightHorizonStrength);
+		if (sky.skyFogColor != null)
+			mix(out.fog, sky.skyFogColor, nightColor, nightBlend);
+		// Plugin fog may bring its own night color
+		mix(nightColor, nightColor, env.getPluginFogNightColor(), env.pluginFogNightAmount);
+		mix(out.pluginFog, env.getPluginFogColor(), nightColor, nightBlend);
 
 		multiply(out.moonDirectionalLight, sky.moonDirectionalColor, state.moonDirectionalStrength * moonLightIllumination);
 		float[] nightAmbientLight = multiply(sky.moonAmbientColor, sky.moonAmbientStrength * moonLightIllumination);
@@ -417,6 +430,10 @@ public class SkyRenderer {
 		// Finish before the sun disk appears and takes ownership of the shadow map.
 		out.moonReflectionVisibility = 1 - smoothstep(-12, -4, sunAltDeg);
 		add(out.ambientLight, out.ambientLight, nightAmbientLight);
+		// Dimming by other plugins comes after night adaptation, so it isn't brightened back up
+		multiply(out.ambientLight, out.ambientLight, env.pluginAmbientScale);
+		multiply(out.sunDirectionalLight, out.sunDirectionalLight, env.pluginDirectionalScale);
+		multiply(out.moonDirectionalLight, out.moonDirectionalLight, env.pluginDirectionalScale);
 		// Broad local scattering, independent of shadow ownership. The quarter is
 		// the spherical average of a directional source in our diffuse-light units;
 		// this omits forward scattering and local lights. Night exposure is already applied.

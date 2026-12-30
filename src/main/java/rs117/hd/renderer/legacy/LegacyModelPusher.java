@@ -18,6 +18,7 @@ import rs117.hd.HdPlugin;
 import rs117.hd.HdPluginConfig;
 import rs117.hd.model.ModelCache;
 import rs117.hd.model.ModelHasher;
+import rs117.hd.model.PluginModelRegistry;
 import rs117.hd.overlays.FrameTimer;
 import rs117.hd.overlays.Timer;
 import rs117.hd.scene.MaterialManager;
@@ -45,6 +46,9 @@ import static rs117.hd.utils.MathUtils.*;
 public class LegacyModelPusher {
 	@Inject
 	private Client client;
+
+	@Inject
+	private PluginModelRegistry pluginModels;
 
 	@Inject
 	private ClientThread clientThread;
@@ -315,6 +319,7 @@ public class LegacyModelPusher {
 				frameTimer.begin(Timer.MODEL_PUSHING_UV);
 
 			final boolean customUvs = modelOverride.hasCustomUvs(model);
+			final Model uvModel = pluginModels.getUvModel(model);
 			final ModelOverride[] faceOverrides = modelOverride.faceOverrides;
 			int[] faceColors = model.getFaceColors1();
 			byte[] faceTransparencies = model.getFaceTransparencies();
@@ -372,7 +377,16 @@ public class LegacyModelPusher {
 					Arrays.fill(uvData, 0);
 				} else {
 					if (!customUvs)
-						faceOverride.fillUvsForFace(uvData, model, preOrientation, uvType, face, sceneContext.modelFaceNormals);
+						// Vanilla UVs are texture-space points the shader maps the posed geometry against, so they must come from the
+						// posed model; only generated UVs come from an API-supplied UV model
+						faceOverride.fillUvsForFace(
+							uvData,
+							uvType == UvType.VANILLA ? model : uvModel,
+							preOrientation,
+							uvType,
+							face,
+							sceneContext.modelFaceNormals
+						);
 					uvData[3] = uvData[7] = uvData[11] = Float.intBitsToFloat(materialData);
 				}
 
@@ -408,9 +422,11 @@ public class LegacyModelPusher {
 			return;
 		}
 
-		final int[] xVertexNormals = model.getVertexNormalsX();
-		final int[] yVertexNormals = model.getVertexNormalsY();
-		final int[] zVertexNormals = model.getVertexNormalsZ();
+		// Models a plugin registered through the API may come without normals, with smooth ones worked out instead
+		final int[][] apiNormals = model.getVertexNormalsX() == null ? pluginModels.getNormals(model) : null;
+		final int[] xVertexNormals = apiNormals != null ? apiNormals[0] : model.getVertexNormalsX();
+		final int[] yVertexNormals = apiNormals != null ? apiNormals[1] : model.getVertexNormalsY();
+		final int[] zVertexNormals = apiNormals != null ? apiNormals[2] : model.getVertexNormalsZ();
 
 		if (xVertexNormals == null || yVertexNormals == null || zVertexNormals == null) {
 			Arrays.fill(sceneContext.modelFaceNormals, 0);
@@ -499,6 +515,10 @@ public class LegacyModelPusher {
 			// Let the shader know vanilla shading reversal should be skipped for this face
 			packedAlphaPriorityFlags |= 1 << 20;
 		} else {
+			// Models made unlit through the API keep exactly their own colors
+			if (modelOverride == ModelOverride.PLUGIN_UNLIT)
+				packedAlphaPriorityFlags |= 1 << 20;
+
 			final int overrideAmount = model.getOverrideAmount() & 0xFF;
 			if (overrideAmount > 0) {
 				// HSL override is not applied to flat shade faces or to textured faces

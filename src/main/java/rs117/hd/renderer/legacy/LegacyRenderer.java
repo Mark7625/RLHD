@@ -28,6 +28,7 @@ import rs117.hd.config.ColorFilter;
 import rs117.hd.config.DynamicLights;
 import rs117.hd.model.ModelHasher;
 import rs117.hd.model.ModelOffsets;
+import rs117.hd.model.PluginModelRegistry;
 import rs117.hd.opengl.compute.ComputeMode;
 import rs117.hd.opengl.compute.OpenCLManager;
 import rs117.hd.opengl.shader.ModelPassthroughComputeProgram;
@@ -116,6 +117,9 @@ public class LegacyRenderer implements Renderer {
 
 	@Inject
 	private ModelOverrideManager modelOverrideManager;
+
+	@Inject
+	private PluginModelRegistry pluginModels;
 
 	@Inject
 	private LegacySceneUploader sceneUploader;
@@ -1659,6 +1663,10 @@ public class LegacyRenderer implements Renderer {
 			plugin.drawnStaticRenderableCount = plugin.drawnStaticRenderableCount + 1;
 		} else {
 			int uuid = ModelHash.generateUuid(client, hash, renderable);
+			// A plugin may have assigned this model an object ID through the API, to use its model override
+			int objectId = pluginModels.getObjectId(model);
+			if (objectId != -1)
+				uuid = ModelHash.packUuid(ModelHash.TYPE_GAME_OBJECT, objectId);
 			if (renderable instanceof DynamicObject) {
 				var def = client.getObjectDefinition(ModelHash.getUuidId(uuid));
 				if (def != null && def.getImpostorIds() != null) {
@@ -1668,7 +1676,9 @@ public class LegacyRenderer implements Renderer {
 				}
 			}
 			int[] worldPos = sceneContext.localToWorld(x, z, plane);
-			ModelOverride modelOverride = modelOverrideManager.getOverride(uuid, worldPos);
+			ModelOverride modelOverride = pluginModels.isUnlit(model) ?
+				ModelOverride.PLUGIN_UNLIT :
+				modelOverrideManager.getOverride(uuid, worldPos);
 			if (modelOverride.hide)
 				return;
 

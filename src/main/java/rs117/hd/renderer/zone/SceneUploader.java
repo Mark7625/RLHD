@@ -30,6 +30,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.client.callback.RenderCallbackManager;
 import rs117.hd.HdPlugin;
+import rs117.hd.model.PluginModelRegistry;
 import rs117.hd.scene.GamevalManager;
 import rs117.hd.scene.MaterialManager;
 import rs117.hd.scene.ModelOverrideManager;
@@ -109,6 +110,9 @@ public class SceneUploader implements AutoCloseable {
 	@Inject
 	private ProceduralGenerator proceduralGenerator;
 
+	@Inject
+	private PluginModelRegistry pluginModels;
+
 	@FunctionalInterface
 	public interface OnBeforeProcessTileFunc {
 		void invoke(Tile t, boolean isEstimate) throws InterruptedException;
@@ -136,6 +140,7 @@ public class SceneUploader implements AutoCloseable {
 	private int[] modelVertices;
 	private float[] modelProjected;
 	public int tempModelAlphaFaces = 0;
+	public int tempModelCulledAlphaFaces = 0;
 
 	private final PooledObjectArray<ModelOverride> faceOverrides = new PooledObjectArray<>();
 	private final PooledObjectArray<Material> faceMaterials = new PooledObjectArray<>();
@@ -2086,6 +2091,7 @@ public class SceneUploader implements AutoCloseable {
 		this.faceUVTypes.ensureCapacity(triangleCount);
 
 		tempModelAlphaFaces = 0;
+		tempModelCulledAlphaFaces = 0;
 		for (char f = 0; f < triangleCount; f++) {
 			if (color3s[f] == -2)
 				continue;
@@ -2170,6 +2176,8 @@ public class SceneUploader implements AutoCloseable {
 			if (isModelPartiallyVisible && !allVertsVisible && !visibility[offsetA] && !visibility[offsetB] && !visibility[offsetC]) {
 				// TODO: If a triangle is large enough to encompass the entire screen, this will need an additional plane test
 				culledFaces.put(f);
+				if (material.hasTransparency || transparency != 0)
+					tempModelCulledAlphaFaces++;
 				continue;
 			}
 
@@ -2196,6 +2204,8 @@ public class SceneUploader implements AutoCloseable {
 					continue;
 
 				culledFaces.put(f);
+				if (material.hasTransparency || transparency != 0)
+					tempModelCulledAlphaFaces++;
 				continue;
 			}
 
@@ -2247,9 +2257,11 @@ public class SceneUploader implements AutoCloseable {
 		final int[] color2s = model.getFaceColors2();
 		final int[] color3s = model.getFaceColors3();
 
-		final int[] xVertexNormals = model.getVertexNormalsX();
-		final int[] yVertexNormals = model.getVertexNormalsY();
-		final int[] zVertexNormals = model.getVertexNormalsZ();
+		// Models a plugin registered through the API may come without normals, with smooth ones worked out instead
+		final int[][] apiNormals = model.getVertexNormalsX() == null ? pluginModels.getNormals(model) : null;
+		final int[] xVertexNormals = apiNormals != null ? apiNormals[0] : model.getVertexNormalsX();
+		final int[] yVertexNormals = apiNormals != null ? apiNormals[1] : model.getVertexNormalsY();
+		final int[] zVertexNormals = apiNormals != null ? apiNormals[2] : model.getVertexNormalsZ();
 
 		final byte[] transparencies = model.getFaceTransparencies();
 		final short[] faceTextures = model.getFaceTextures();
@@ -2257,13 +2269,14 @@ public class SceneUploader implements AutoCloseable {
 		final byte[] bias = model.getFaceBias();
 		final int[] faceNormals = isShadow ? EMPTY_NORMALS : modelNormals;
 		final boolean customUvs = modelOverride.hasCustomUvs(model);
+		final Model uvModel = pluginModels.getUvModel(model);
 
 		final int faceCount = model.getFaceCount();
 		final boolean hasBias = bias != null;
 		final boolean modelHasNormals =
-			model.getVertexNormalsX() != null &&
-			model.getVertexNormalsY() != null &&
-			model.getVertexNormalsZ() != null;
+			xVertexNormals != null &&
+			yVertexNormals != null &&
+			zVertexNormals != null;
 
 		final byte overrideAmount = model.getOverrideAmount();
 		final byte overrideHue = model.getOverrideHue();
@@ -2327,7 +2340,7 @@ public class SceneUploader implements AutoCloseable {
 			} else if (uvType == UvType.VANILLA) {
 				computeFaceUvsInline(faceUVs, model, textureFace, triangleA, triangleB, triangleC, modelProjected);
 			} else if (uvType != UvType.GEOMETRY) {
-				faceOverride.fillUvsForFace(faceUVs, model, preOrientation, uvType, face, workingSpace);
+				faceOverride.fillUvsForFace(faceUVs, uvModel, preOrientation, uvType, face, workingSpace);
 			} else {
 				faceUVs = GEOMETRY_UVS;
 			}

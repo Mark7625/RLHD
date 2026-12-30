@@ -39,6 +39,7 @@ import rs117.hd.HdPlugin;
 import rs117.hd.HdPluginConfig;
 import rs117.hd.config.DaylightCycle;
 import rs117.hd.config.DefaultSkyColor;
+import rs117.hd.config.FogDepthMode;
 import rs117.hd.scene.environments.Environment;
 import rs117.hd.utils.ExpressionParser;
 import rs117.hd.utils.ExpressionPredicate;
@@ -70,6 +71,9 @@ public class EnvironmentManager {
 
 	@Inject
 	private GamevalManager gamevalManager;
+
+	@Inject
+	private PluginAtmosphereRegistry pluginAtmosphere;
 
 	private final Map<String, Integer> varbitConditionVars = new HashMap<>();
 	private final Map<String, Integer> varpConditionVars = new HashMap<>();
@@ -111,6 +115,14 @@ public class EnvironmentManager {
 	private boolean lightningEnabled = false;
 	private boolean forceNextTransition = false;
 	private boolean forceNextTransitionInstant;
+	// What the target environment's plugin fog and light were last worked out from
+	private int pluginFogChanges;
+	private FogDepthMode pluginFogDepthMode;
+	// The fade length a plugin asked for with its change, or -1 for the usual length
+	private float pluginFogFade = -1;
+	private float transitionDuration = TRANSITION_DURATION;
+	// Fades with a length of their own are even, so they can follow whatever the plugin is fading alongside
+	private boolean transitionIsLinear;
 
 	private Environment[] environments = {};
 	private FileWatcher.UnregisterCallback fileWatcher;
@@ -284,6 +296,19 @@ public class EnvironmentManager {
 		previousPosition = focalPoint;
 
 		boolean skipTransition = tileChange >= SKIP_TRANSITION_DISTANCE;
+
+		// Fade to changed plugin fog or light like to a new area
+		int fogChanges = pluginAtmosphere.getChanges();
+		FogDepthMode fogDepthMode = config.fogDepthMode();
+		if (fogChanges != pluginFogChanges || fogDepthMode != pluginFogDepthMode) {
+			if (!forceNextTransition) {
+				forceNextTransition = true;
+				forceNextTransitionInstant = false;
+				pluginFogFade = fogChanges != pluginFogChanges ? pluginAtmosphere.getFade() : -1;
+			}
+			pluginFogChanges = fogChanges;
+			pluginFogDepthMode = fogDepthMode;
+		}
 		for (int i = 0; i < sceneContext.environments.size(); i++) {
 			Environment environment = sceneContext.environments.get(i);
 			if (!environment.area.containsPoint(focalPoint))
@@ -296,13 +321,16 @@ public class EnvironmentManager {
 
 		// Update every frame, since other plugins may control it.
 		updateTargetSkyColor(getResolvedTargetEnvironment());
+		pluginFogFade = -1;
 
 		if (transitionComplete) {
 			// Always write fog and water color, since they're affected by lightning
 			copyTo(state.current.getFogColor(), state.to.getFogColor());
 			copyTo(state.current.getWaterColor(), state.to.getWaterColor());
 		} else {
-			transitionProgress = smoothstep(0, 1, (float) (plugin.elapsedTime - transitionStartTime) / TRANSITION_DURATION);
+			transitionProgress = saturate((float) (plugin.elapsedTime - transitionStartTime) / transitionDuration);
+			if (!transitionIsLinear)
+				transitionProgress = smoothstep(0, 1, transitionProgress);
 			state.current.interpolate(state.from, state.to, transitionProgress);
 			if (transitionProgress == 1)
 				transitionComplete = true;
@@ -337,12 +365,21 @@ public class EnvironmentManager {
 		forceNextTransition = false;
 		forceNextTransitionInstant = false;
 
+		transitionDuration = TRANSITION_DURATION;
+		transitionIsLinear = false;
+		if (pluginFogFade == 0) {
+			skipTransition = true;
+		} else if (pluginFogFade > 0 && !skipTransition) {
+			transitionDuration = pluginFogFade;
+			transitionIsLinear = true;
+		}
+
 		log.debug("changing environment from {} to {} (instant: {})", state.target, newEnvironment, skipTransition);
 		state.target = newEnvironment;
 		transitionId++;
 		transitionComplete = false;
 		transitionProgress = 0;
-		transitionStartTime = plugin.elapsedTime - (skipTransition ? TRANSITION_DURATION : 0);
+		transitionStartTime = plugin.elapsedTime - (skipTransition ? transitionDuration : 0);
 
 		state.current.copyTo(state.from);
 		mod(state.from.getShadowAngles(), state.current.getShadowAngles(), TWO_PI);
@@ -356,6 +393,7 @@ public class EnvironmentManager {
 		state.to.groundFogStart = areaEnvironment.groundFogStart;
 		state.to.groundFogEnd = areaEnvironment.groundFogEnd;
 		state.to.groundFogOpacity = areaEnvironment.groundFogOpacity;
+		pluginAtmosphere.applyTo(state.from, state.to, config.fogDepthMode() == FogDepthMode.DYNAMIC);
 		lightningEnabled = areaEnvironment.lightningEffects;
 
 		copyTo(state.to.getShadowAngles(), areaEnvironment.getShadowAngles());

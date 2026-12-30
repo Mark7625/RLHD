@@ -90,6 +90,7 @@ import static rs117.hd.renderer.zone.WorldViewContext.VAO_OPAQUE;
 import static rs117.hd.renderer.zone.WorldViewContext.VAO_PLAYER;
 import static rs117.hd.renderer.zone.WorldViewContext.VAO_PRESCENE;
 import static rs117.hd.renderer.zone.WorldViewContext.VAO_SHADOW;
+import static rs117.hd.renderer.zone.WorldViewContext.VAO_SHADOW_ALPHA;
 import static rs117.hd.utils.MathUtils.*;
 
 @Slf4j
@@ -1261,6 +1262,12 @@ public class ZoneRenderer implements Renderer {
 
 						// Draw shadow-only models
 						ctx.drawAll(VAO_SHADOW, ctx.vaoDirectionalCmd);
+						if (plugin.configShadowMode == ShadowMode.DETAILED) {
+							// Transparent shadow-only faces, with texture detail
+							ctx.vaoDirectionalCmd.SetShader(detailedShadowProgram);
+							ctx.drawAll(VAO_SHADOW_ALPHA, ctx.vaoDirectionalCmd);
+							ctx.vaoDirectionalCmd.SetShader(fastShadowProgram);
+						}
 					}
 
 					// Draw players with sorted alpha, without writing depth
