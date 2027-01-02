@@ -26,6 +26,7 @@ dependencies {
 	testImplementation 'org.mockito:mockito-core:3.1.0'
 	testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
 	testImplementation group: 'net.runelite', name: 'jshell', version: runeLiteVersion
+	testImplementation project(':resource-packs')
 
 	testCompileOnly 'org.projectlombok:lombok:1.18.30'
 	testAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
@@ -43,6 +44,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 tasks.register('run', JavaExec) {
+	dependsOn ':resource-packs:classes'
 	classpath = sourceSets.test.runtimeClasspath
 	mainClass = pluginMainClass
 

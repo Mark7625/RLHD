@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.RuneLite;
 import net.runelite.client.RuneLiteProperties;
 import net.runelite.client.externalplugins.ExternalPluginManager;
+import rs117.hd.packs.ResourcePacksPlugin;
 import rs117.hd.utils.Props;
 
 @Slf4j
@@ -23,7 +24,7 @@ public class HdPluginTest
 		Props.set("rlhd.resource-path", "src/main/resources");
 		ClassLoader.getSystemClassLoader().setDefaultAssertionStatus(true);
 		useLatestPluginHub();
-		ExternalPluginManager.loadBuiltin(HdPlugin.class);
+		ExternalPluginManager.loadBuiltin(ResourcePacksPlugin.class, HdPlugin.class);
 		RuneLite.main(args);
 	}
 

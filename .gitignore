@@ -16,5 +16,3 @@ hs_err_pid*
 shader-dumps/
 **/*.log
 bin/
-
-resource-packs/

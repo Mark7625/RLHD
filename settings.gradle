@@ -1,1 +1,3 @@
 rootProject.name = 'hd'
+
+include 'resource-packs'

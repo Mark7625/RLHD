@@ -1,0 +1,54 @@
+plugins {
+	id 'java'
+}
+
+repositories {
+	mavenLocal()
+	maven {
+		url = 'https://repo.runelite.net'
+		content {
+			includeGroupByRegex("net\\.runelite.*")
+		}
+	}
+	mavenCentral()
+}
+
+def runeLiteVersion = '1.13.+'
+def pluginMainClass = 'rs117.hd.packs.ResourcePacksPluginTest'
+
+dependencies {
+	compileOnly project(':')
+	compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
+
+	compileOnly 'org.projectlombok:lombok:1.18.30'
+	annotationProcessor 'org.projectlombok:lombok:1.18.30'
+
+	testImplementation project(':')
+	testImplementation 'junit:junit:4.13.2'
+	testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
+	testImplementation group: 'net.runelite', name: 'jshell', version: runeLiteVersion
+
+	testCompileOnly 'org.projectlombok:lombok:1.18.30'
+	testAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
+}
+
+def props = new Properties()
+file('runelite-plugin.properties').withInputStream { props.load(it) }
+
+group = 'rs117.hd.packs'
+version = props.getProperty('version')
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release.set(11)
+}
+
+tasks.register('run', JavaExec) {
+	dependsOn rootProject.tasks.named('classes')
+	classpath = sourceSets.test.runtimeClasspath + rootProject.sourceSets.main.output
+	mainClass = pluginMainClass
+	workingDir = rootProject.projectDir
+
+	jvmArgs "-ea", "-Xmx768M", "--add-opens=java.desktop/com.apple.eawt=ALL-UNNAMED"
+	args "--developer-mode", "--debug", "--disable-telemetry"
+}
